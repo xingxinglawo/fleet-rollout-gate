@@ -4,6 +4,7 @@ import java.sql.Statement;
 import java.util.UUID;
 import org.springframework.boot.SpringApplication;
 import org.springframework.boot.autoconfigure.SpringBootApplication;
+import org.springframework.dao.EmptyResultDataAccessException;
 import org.springframework.http.HttpStatus;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.support.GeneratedKeyHolder;
@@ -19,13 +20,18 @@ public class RolloutApp {
 @RestController
 @RequestMapping("/rollout")
 class RolloutController {
-    record Draft(String value,String pilotSite) {}
+    record Draft(String value, String pilotSite, RolloutGate.Policy gate) {}
     record Receipt(String node,String site) {}
     record Batch(long batch,String value,String pilotSite,String state) {}
     record Desired(long batch,String value) {}
     private final JdbcTemplate db;
 
-    RolloutController(JdbcTemplate db) { this.db=db; }
+    private final RolloutGate gate;
+
+    RolloutController(JdbcTemplate db, RolloutGate gate) {
+        this.db = db;
+        this.gate = gate;
+    }
 
     private Long lockHead() {
         return db.queryForObject("SELECT current_batch FROM rollout_head WHERE id=1 FOR UPDATE", Long.class);
@@ -38,9 +44,13 @@ class RolloutController {
     }
 
     private Batch batch(long key) {
-        return db.queryForObject("SELECT * FROM rollout WHERE batch=?",
-            (row,index)->new Batch(row.getLong("batch"),row.getString("config_value"),
-                row.getString("pilot_site"),row.getString("state")),key);
+        try {
+            return db.queryForObject("SELECT * FROM rollout WHERE batch=?",
+                (row,index)->new Batch(row.getLong("batch"),row.getString("config_value"),
+                    row.getString("pilot_site"),row.getString("state")),key);
+        } catch (EmptyResultDataAccessException error) {
+            throw new ResponseStatusException(HttpStatus.NOT_FOUND, "Unknown rollout");
+        }
     }
 
     private ResponseStatusException conflict(String message) {
@@ -72,6 +82,7 @@ class RolloutController {
             return statement;
         },key);
         long id=key.getKey().longValue();
+        gate.configure(id, draft.gate());
         db.update("UPDATE rollout_head SET current_batch=? WHERE id=1",id);
         return batch(id);
     }
@@ -101,12 +112,34 @@ class RolloutController {
         if (present==0) db.update("INSERT INTO receipt VALUES(?,?,?)",key,node,site);
     }
 
+    @GetMapping("/{key}/gate")
+    @Transactional
+    public RolloutGate.Report gateReport(@PathVariable long key) {
+        lockHead();
+        return gate.report(key, batch(key).state());
+    }
+
+    @PutMapping("/{key}/telemetry/{sampleId}")
+    @Transactional
+    public RolloutGate.Report recordTelemetry(@PathVariable long key, @PathVariable String sampleId,
+                                               @RequestBody RolloutGate.Sample sample) {
+        Long head = lockHead();
+        Batch release = batch(key);
+        token(sampleId, 48);
+        token(sample.node(), 32);
+        return gate.record(key, release.state(), head != null && head == key, sampleId, sample);
+    }
+
     @PostMapping("/{key}/promote")
     @Transactional
     public Batch promote(@PathVariable long key) {
         Batch release=active(key);
         Integer receipts=db.queryForObject("SELECT COUNT(*) FROM receipt WHERE batch=?",Integer.class,key);
         if (!release.state().equals("PILOT") || receipts<2) throw conflict("Need two distinct pilot receipts");
+        var report = gate.report(key, release.state());
+        if (report.status() != RolloutGate.Status.DISABLED && report.status() != RolloutGate.Status.READY) {
+            throw conflict("Telemetry gate " + report.status());
+        }
         db.update("UPDATE rollout SET state='GLOBAL' WHERE batch=?",key);
         enqueue(key, release.pilotSite(), "promoted");
         return batch(key);

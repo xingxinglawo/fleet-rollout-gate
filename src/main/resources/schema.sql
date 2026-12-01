@@ -28,3 +28,20 @@ CREATE TABLE IF NOT EXISTS rollout_outbox (
     UNIQUE (batch,kind),
     FOREIGN KEY (batch) REFERENCES rollout(batch)
 );
+
+CREATE TABLE IF NOT EXISTS gate_policy (
+    batch BIGINT PRIMARY KEY,
+    min_nodes INT NOT NULL,
+    min_requests BIGINT NOT NULL,
+    max_error_bps INT NOT NULL,
+    FOREIGN KEY (batch) REFERENCES rollout(batch)
+);
+CREATE TABLE IF NOT EXISTS gate_sample (
+    batch BIGINT NOT NULL,
+    sample_id VARCHAR(48) NOT NULL,
+    node_id VARCHAR(32) NOT NULL,
+    request_count BIGINT NOT NULL,
+    error_count BIGINT NOT NULL,
+    PRIMARY KEY (batch,sample_id),
+    FOREIGN KEY (batch,node_id) REFERENCES receipt(batch,node_id)
+);

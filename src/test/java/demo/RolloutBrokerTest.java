@@ -64,7 +64,10 @@ class RolloutBrokerTest {
     @Test
     void promotionRollbackAndDuplicateTravelThroughKafkaAndRedis() throws Exception {
         String body = http.perform(post("/rollout").contentType("application/json")
-                .content("{\"value\":\"sample_every_20s\",\"pilotSite\":\"A\"}"))
+                .content("""
+                    {"value":"sample_every_20s","pilotSite":"A",
+                     "gate":{"minNodes":2,"minRequests":100,"maxErrorBps":200}}
+                    """))
             .andExpect(status().isCreated()).andReturn().getResponse().getContentAsString();
         long batch = json.readTree(body).get("batch").asLong();
 
@@ -73,6 +76,13 @@ class RolloutBrokerTest {
         assertEquals(0, db.queryForObject("SELECT COUNT(*) FROM rollout_outbox WHERE batch=?",
                 Integer.class, batch));
         receipt(batch, "N2");
+        http.perform(post("/rollout/" + batch + "/promote")).andExpect(status().isConflict());
+        for (String node : new String[]{"N1", "N2"}) {
+            http.perform(put("/rollout/{batch}/telemetry/{sampleId}", batch, "S-" + node)
+                    .contentType("application/json")
+                    .content(json.writeValueAsString(new RolloutGate.Sample(node, 50, 1))))
+                    .andExpect(status().isOk());
+        }
         http.perform(post("/rollout/" + batch + "/promote")).andExpect(status().isOk());
 
         String first = awaitDelivery(batch, "promoted");
