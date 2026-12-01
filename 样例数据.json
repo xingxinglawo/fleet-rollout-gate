@@ -1,0 +1,20 @@
+{
+  "newConfig": {
+    "value": "sample_every_30s",
+    "pilotSite": "A"
+  },
+  "receipts": [
+    {
+      "node": "N1",
+      "site": "A"
+    },
+    {
+      "node": "N2",
+      "site": "A"
+    }
+  ],
+  "querySites": [
+    "A",
+    "B"
+  ]
+}

@@ -1,0 +1,9 @@
+services:
+  kafka:
+    image: apache/kafka:3.9.1
+    ports:
+      - "127.0.0.1:9092:9092"
+  redis:
+    image: redis:8.4-alpine
+    ports:
+      - "127.0.0.1:6379:6379"
